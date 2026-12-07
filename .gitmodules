@@ -1,0 +1,6 @@
+[submodule "crates/nccompare"]
+	path = crates/nccompare
+	url = git@github.com:joshua-laughner/nccompare-rs.git
+[submodule "crates/ncdfcat"]
+	path = crates/ncdfcat
+	url = ../../joshua-laughner/ncdfcat-lib.git

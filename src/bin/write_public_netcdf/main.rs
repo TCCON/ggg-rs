@@ -22,7 +22,6 @@ mod config;
 mod constants;
 mod copying;
 mod discovery;
-mod template_strings;
 
 // Todos:
 //   1. Traceability scale [x]
@@ -72,14 +71,40 @@ fn driver(clargs: Cli) -> error_stack::Result<(), CliError> {
     let public_file_name = if let Some(out_file) = clargs.output_file.as_deref() {
         out_file.to_path_buf()
     } else if clargs.no_rename_by_dates {
-        make_public_name_from_stem(private_file_name, config.extra_extension.as_deref())?
+        make_public_name_from_stem(
+            private_file_name,
+            config.extra_extension.as_deref(),
+            clargs.output_dir.as_deref(),
+        )?
     } else {
         make_public_name_from_dates(
             private_file_name,
             &time_subsetter,
             config.extra_extension.as_deref(),
+            clargs.output_dir.as_deref(),
         )?
     };
+
+    if clargs.print_public_name_only {
+        let name = public_file_name
+            .file_name()
+            .ok_or_else(|| {
+                CliError::custom(format!(
+                    "Failed to get file name of the public file, {}",
+                    public_file_name.display(),
+                ))
+            })?
+            .to_str()
+            .ok_or_else(|| {
+                CliError::custom(format!(
+                    "Failed to convert file name of {} to UTF-8",
+                    public_file_name.display()
+                ))
+            })?;
+        println!("{name}");
+        return Ok(());
+    }
+
     log::info!("Will write to {}", public_file_name.display());
     let mut public_ds =
         netcdf::create(&public_file_name).change_context(CliError::OpeningPublicFile)?;
@@ -113,15 +138,27 @@ struct Cli {
 
     /// Specify the path at which to write the output file. Will be overwritten
     /// if it exists. This argument takes precedence over the --no-rename-by-dates
-    /// flag.
+    /// flag and --output-dir option.
     #[clap(long)]
     output_file: Option<PathBuf>,
+
+    /// Specify the directory in which to write the output file, with a name
+    /// derived according to whether --no-rename-by-dates is given or not.
+    #[clap(long)]
+    output_dir: Option<PathBuf>,
 
     /// Will attempt to parse the selected configuration and print
     /// a debugging representation to stdout, then stop without
     /// creating a netCDF file.
     #[clap(long)]
     check_config_only: bool,
+
+    /// Will print out the name the public file will have and exit
+    /// without creating it. Useful when this tool is part of a
+    /// workflow and you need to know the output filename to define
+    /// a processing rule target.
+    #[clap(long)]
+    print_public_name_only: bool,
 
     /// Specify a number of days back in time from today to withhold
     /// data from the public files. For example, if run with
@@ -143,6 +180,11 @@ struct Cli {
     /// the private netCDF file name.
     #[clap(long, group = "data_latency")]
     data_latency_file: Option<PathBuf>,
+
+    /// The date from which to compute the cutoff of data from the latency given
+    /// in the other --data-latency-* options. Defaults to today if not given.
+    #[clap(long, group = "data_latency")]
+    data_latency_from: Option<NaiveDate>,
 
     /// Disable reordering of data by time. The default behavior is to reorder
     /// arrays with a `time` dimension so that the time dimension is ordered
@@ -183,8 +225,8 @@ impl Cli {
             return Ok(Some(date));
         }
 
-        // Either of the last two options need today's date, so go ahead and get that now.
-        let today = chrono::Utc::now().date_naive();
+        // Either of the last two options need a date to be relative to, so go ahead and get that now.
+        let latency_base_date = self.get_data_latency_from();
         let ndays = if let Some(days) = self.data_latency_days {
             days
         } else if self.data_latency_file.is_some() {
@@ -193,7 +235,7 @@ impl Cli {
             return Ok(None);
         };
 
-        let date = today - chrono::Days::new(ndays as u64);
+        let date = latency_base_date - chrono::Days::new(ndays as u64);
         log::debug!("Calculated data end date {date} from latency number of days {ndays}");
         return Ok(Some(date));
     }
@@ -223,6 +265,11 @@ impl Cli {
         })?;
 
         Ok(site_meta.release_lag)
+    }
+
+    fn get_data_latency_from(&self) -> chrono::NaiveDate {
+        self.data_latency_from
+            .unwrap_or_else(|| chrono::Utc::now().date_naive())
     }
 }
 
@@ -313,6 +360,7 @@ fn make_public_name_from_dates(
     private_filename: &Path,
     time_subsetter: &Subsetter,
     extra_extension: Option<&str>,
+    output_dir: Option<&Path>,
 ) -> error_stack::Result<PathBuf, CliError> {
     // Load the times, subset them, and find the first and last times.
     // Yeah, this is painfully long for what should be simple...
@@ -369,9 +417,14 @@ fn make_public_name_from_dates(
         .split_once('.')
         .map(|(_, ext)| ext.replace("private", &new_ext))
         .unwrap_or_else(|| "public.nc".to_string());
-    let parent_dir = private_filename
-        .parent()
-        .ok_or_else(|| CliError::custom("could not get parent directory of the private file"))?;
+
+    let parent_dir = if let Some(d) = output_dir {
+        d
+    } else {
+        private_filename
+            .parent()
+            .ok_or_else(|| CliError::custom("could not get parent directory of the private file"))?
+    };
 
     // Finally, construct the dang name
     let public_filename = format!(
@@ -385,6 +438,7 @@ fn make_public_name_from_dates(
 fn make_public_name_from_stem(
     private_filename: &Path,
     extra_extension: Option<&str>,
+    output_dir: Option<&Path>,
 ) -> error_stack::Result<PathBuf, CliError> {
     let base_name = private_filename
         .file_name()
@@ -404,9 +458,13 @@ fn make_public_name_from_stem(
         format!("{base_name}.{new_ext}.nc")
     };
 
-    let parent_dir = private_filename
-        .parent()
-        .ok_or_else(|| CliError::custom("could not get parent directory of the private file"))?;
+    let parent_dir = if let Some(d) = output_dir {
+        d
+    } else {
+        private_filename
+            .parent()
+            .ok_or_else(|| CliError::custom("could not get parent directory of the private file"))?
+    };
     Ok(parent_dir.join(public_filename))
 }
 
@@ -428,8 +486,13 @@ fn add_aux_vars(
     time_subsetter: &Subsetter,
 ) -> error_stack::Result<(), CliError> {
     for var in config.aux.iter() {
-        var.copy(private_ds, public_ds, time_subsetter)
-            .change_context(CliError::WritingAux)?;
+        var.copy(
+            private_ds,
+            public_ds,
+            time_subsetter,
+            &config.var_attrs_to_omit,
+        )
+        .change_context(CliError::WritingAux)?;
     }
 
     Ok(())
@@ -442,8 +505,13 @@ fn add_extra_priors(
     time_subsetter: &Subsetter,
 ) -> error_stack::Result<(), CliError> {
     for var in config.extra_priors.iter() {
-        var.copy(private_ds, public_ds, time_subsetter)
-            .change_context(CliError::WritingExtraPriors)?;
+        var.copy(
+            private_ds,
+            public_ds,
+            time_subsetter,
+            &config.var_attrs_to_omit,
+        )
+        .change_context(CliError::WritingExtraPriors)?;
     }
     Ok(())
 }
@@ -469,8 +537,13 @@ fn add_xgas_vars(
 
     for var in it {
         log::trace!("Xgas variable: {var:?}");
-        var.copy(private_ds, public_ds, time_subsetter)
-            .change_context(CliError::WritingXgas)?;
+        var.copy(
+            private_ds,
+            public_ds,
+            time_subsetter,
+            &config.var_attrs_to_omit,
+        )
+        .change_context(CliError::WritingXgas)?;
     }
 
     Ok(())
@@ -483,8 +556,13 @@ fn add_computed_vars(
     time_subsetter: &Subsetter,
 ) -> error_stack::Result<(), CliError> {
     for var in config.computed.iter() {
-        var.copy(private_ds, public_ds, time_subsetter)
-            .change_context(CliError::WritingComputed)?;
+        var.copy(
+            private_ds,
+            public_ds,
+            time_subsetter,
+            &config.var_attrs_to_omit,
+        )
+        .change_context(CliError::WritingComputed)?;
     }
 
     Ok(())

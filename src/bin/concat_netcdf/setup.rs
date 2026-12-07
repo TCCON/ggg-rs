@@ -1,8 +1,11 @@
+use std::fmt::Display;
+
 use ncdfcat_lib::{
     attributes::{AttrMergeFirst, AttrMergeLast, AttrMergeStrat},
     data_editors::{DataEditor, EditorInfo},
     dimensions::{DimMergeConcat, DimMergeGrow},
     error::ConcatError,
+    utils::ItemKey,
     Concatenator,
 };
 use ndarray::ArrayD;
@@ -10,17 +13,35 @@ use ndarray::ArrayD;
 pub(crate) fn setup_concat() -> Concatenator {
     let mut concatenator = Concatenator::default();
 
-    concatenator.set_default_root_attr_strat(AttrMergeFirst::new_boxed());
-    concatenator.set_default_root_var_attr_strat(AttrMergeLast::new_boxed());
+    concatenator
+        .group_attribute_strategies
+        .set_default_strategy(AttrMergeFirst::new_boxed());
+    concatenator
+        .variable_attr_strategies
+        .set_default_strategy(AttrMergeLast::new_boxed());
 
-    concatenator.add_dim_merge_strat("time", DimMergeConcat::new_boxed());
-    concatenator.add_dim_merge_strat("prior_time", DimMergeConcat::new_boxed());
-    concatenator.add_dim_merge_strat("daily_error_date", DimMergeConcat::new_boxed());
-    concatenator.add_dim_merge_strat("specname", DimMergeGrow::new_boxed());
+    concatenator
+        .dimension_strategies
+        .add_any_group_strat("time", DimMergeConcat::new_boxed());
+    concatenator
+        .dimension_strategies
+        .add_any_group_strat("prior_time", DimMergeConcat::new_boxed());
+    concatenator
+        .dimension_strategies
+        .add_any_group_strat("daily_error_date", DimMergeConcat::new_boxed());
+    concatenator
+        .dimension_strategies
+        .add_any_group_strat("specname", DimMergeGrow::new_boxed());
 
-    concatenator.add_root_var_common_attr_strat("units", CFUnitsResolver::new_boxed());
+    concatenator
+        .variable_attr_strategies
+        .add_any_group_and_variable_strategy("units", CFUnitsResolver::new_boxed());
 
-    concatenator.add_data_editor("prior_index", PriorIndexEditor::new_boxed());
+    concatenator.variable_data_editors.add_specific_editor(
+        "prior_index",
+        "/",
+        PriorIndexEditor::new_boxed(),
+    );
 
     concatenator
 }
@@ -30,6 +51,12 @@ struct CFUnitsResolver;
 impl CFUnitsResolver {
     fn new_boxed() -> Box<dyn AttrMergeStrat> {
         Box::new(Self)
+    }
+}
+
+impl Display for CFUnitsResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CFUnitsResolver")
     }
 }
 
@@ -83,6 +110,12 @@ struct PriorIndexEditor;
 impl PriorIndexEditor {
     fn new_boxed() -> Box<dyn DataEditor> {
         Box::new(Self)
+    }
+}
+
+impl Display for PriorIndexEditor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "PriorIndexEditor")
     }
 }
 
@@ -179,6 +212,10 @@ impl DataEditor for PriorIndexEditor {
     {
         unimplemented!("prior_index expected to be a signed integer")
     }
+
+    fn new_instance(&self) -> Box<dyn DataEditor> {
+        Self::new_boxed()
+    }
 }
 
 fn edit_prior_index<T: num_traits::Signed + Copy + TryFrom<usize>>(
@@ -197,21 +234,21 @@ fn edit_prior_index<T: num_traits::Signed + Copy + TryFrom<usize>>(
 fn get_prior_time_start_index(info: &EditorInfo) -> Result<usize, ConcatError> {
     let prior_time_extent = info
         .curr_dim_extents
-        .get("prior_time")
+        .get_dim_extents_for_var("prior_time", &ItemKey::new("/", "prior_index"))
         .ok_or_else(|| ConcatError::custom("Expected 'prior_time' dimension"))?;
     let istart = match prior_time_extent {
-        netcdf::Extent::Slice { start, stride: _ } => *start,
+        netcdf::Extent::Slice { start, stride: _ } => start,
         netcdf::Extent::SliceEnd {
             start,
             end: _,
             stride: _,
-        } => *start,
+        } => start,
         netcdf::Extent::SliceCount {
             start,
             count: _,
             stride: _,
-        } => *start,
-        netcdf::Extent::Index(i) => *i,
+        } => start,
+        netcdf::Extent::Index(i) => i,
     };
     Ok(istart)
 }

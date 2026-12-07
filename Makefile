@@ -1,5 +1,10 @@
-CARGOCMD ?= cargo
+DEFAULT_CARGOCMD = $(if $(shell which cargo-auditable),cargo auditable,cargo)
+CARGOCMD ?= $(DEFAULT_CARGOCMD)
 GGGRS_FEATURES ?= netcdf
+
+# We need this to insert commas in some return values within functions
+# that use commas to separate arguments.
+COMMA := ,
 
 ifndef GGGPATH
 $(error "Must have GGGPATH set")
@@ -51,7 +56,8 @@ else
 endif
 
 ifeq ("$(GGGRS_NCDIR)", "STATIC")
-	CARGOARGS = --features $(GGGRS_FEATURES),static
+	# This ensures that we only have a comma before "static" if there are features other that "static"
+	CARGOARGS = $(if $(strip $(GGGRS_FEATURES)),--features $(GGGRS_FEATURES)$(COMMA)static,--features static)
 	NC_LIB = 
 else ifdef GGGRS_NCDIR
 	HDF5_DIR := $(GGGRS_NCDIR)
@@ -60,9 +66,12 @@ else ifdef GGGRS_NCDIR
 	export NETCDF_DIR
 	RUSTFLAGS := -C link-args=-Wl,-rpath,$(HDF5_DIR)/lib
 	export RUSTFLAGS
-	CARGOARGS = --features $(GGGRS_FEATURES)
+	# The addprefix is a simple way to only insert --features if GGGRS_FEATURES is not empty
+	CARGOARGS = $(addprefix --features ,$(strip $(GGGRS_FEATURES)))
 	ifeq ("$(shell uname -s)", "Darwin")
 		NC_LIB = $(GGGRS_NCDIR)/lib/libnetcdf.dylib
+		DYLD_FALLBACK_LIBRARY_PATH = $(GGGRS_NCDIR)/lib
+		export DYLD_FALLBACK_LIBRARY_PATH
 	else
 		NC_LIB = $(GGGRS_NCDIR)/lib/libnetcdf.so
 	endif
@@ -80,13 +89,45 @@ release: $(NC_LIB)
 	$(CARGOCMD) build $(CARGOARGS) --release
 
 test: $(NC_LIB)
-	$(CARGOCMD) test $(CARGOARGS) $(TEST_PATTERN)
+	$(CARGOCMD) test $(CARGOARGS) -- $(TEST_PATTERN)
+
+testbin: $(NC_LIB)
+	$(CARGOCMD) test $(CARGOARGS) --bin $(BIN) -- $(TEST_PATTERN)
+
+testlib: $(NC_LIB)
+	$(CARGOCMD) test $(CARGOARGS) --lib -- $(TEST_PATTERN)
+
+testdoc: $(NC_LIB)
+	$(CARGOCMD) test $(CARGOARGS) --doc -- $(TEST_PATTERN)
+
+# Regenerate the src/units quantity modules from src/units/quantity_template.rs.in
+# and src/units/quantities.toml. The xtask package does not depend on ggg-rs, so
+# these work even when ggg-rs does not compile.
+sourcegen:
+	cargo run --quiet --manifest-path crates/xtask/Cargo.toml -- sourcegen
+
+sourcegen-check:
+	cargo run --quiet --manifest-path crates/xtask/Cargo.toml -- sourcegen --check
 
 check: $(NC_LIB)
 	$(CARGOCMD) check $(CARGOARGS)
 
+bacon: $(NC_LIB)
+	# CARGOARGS probably isn't exactly what we want, but it has the features.
+	bacon $(CARGOARGS)
+
+run: $(NC_LIB)
+	# Use as, e.g.: make run BIN=write_public_netcdf ARGS="tccon-std pa20040721_20041221.private.nc"
+	$(CARGOCMD) run $(CARGOARGS) --bin $(BIN) -- $(ARGS)
+
 docs: $(NC_LIB)
+	$(CARGOCMD) doc --no-deps $(CARGOARGS)
+
+all-docs: $(NC_LIB)
 	$(CARGOCMD) doc $(CARGOARGS)
+
+clean:
+	cargo clean
 
 ifeq ("$(BUILD_ENV)", "1")
 $(NC_LIB):
@@ -98,6 +139,8 @@ $(NC_LIB):
 endif
 
 check-args:
+	@echo "CARGOCMD = $(CARGOCMD)"
+	@echo "DEFAULT_CARGOCMD = $(DEFAULT_CARGOCMD)"
 	@echo "CARGOARGS = $(CARGOARGS)"
 	@echo "BUILD_ENV = $(BUILD_ENV)"
 	@echo "GGGRS_NCDIR = $(GGGRS_NCDIR)"
@@ -105,3 +148,7 @@ check-args:
 	@echo "GGGRS_FEATURES = $(GGGRS_FEATURES)"
 	@echo "ENVCMD = $(ENVCMD)"
 	@echo "NC_LIB = $(NC_LIB)"
+	@echo "HDF5_DIR = $(HDF5_DIR)"
+	@echo "NETCDF_DIR = $(NETCDF_DIR)"
+	@echo "RUSTFLAGS = $(RUSTFLAGS)"
+	@echo "DYLD_FALLBACK_LIBRARY_PATH = $(DYLD_FALLBACK_LIBRARY_PATH)"
