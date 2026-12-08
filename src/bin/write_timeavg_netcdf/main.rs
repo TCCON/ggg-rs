@@ -75,6 +75,10 @@ struct AvgSiteCli {
     /// Control which gases to average, repeat to include multiple gases.
     #[clap(short = 'g', long, default_values_t = vec![Gas::CO2, Gas::CH4])]
     gas: Vec<Gas>,
+
+    /// Create text files that describe how L2 data maps to the bins.
+    #[clap(short = 'b', long)]
+    write_bin_reports: bool,
 }
 
 impl AvgSiteCli {
@@ -86,6 +90,7 @@ impl AvgSiteCli {
             &gas_defs,
             self.get_time_bin(),
             None,
+            self.write_bin_reports,
         )
     }
 

@@ -14,6 +14,7 @@ use std::{env, f64};
 use chrono::{DateTime, Datelike, TimeZone, Utc};
 use error_stack::ResultExt;
 use fortformat::format_specs::FortFormat;
+use fortformat::FortField;
 use itertools::Itertools;
 use log::debug;
 use ndarray::{Array1, ArrayView1};
@@ -1948,6 +1949,38 @@ pub fn utf_or_hex(bytes: &[u8], omit_trailing_nulls: bool) -> Cow<'_, str> {
         let s = hex::encode(bytes);
         Cow::Owned(format!("0x{s}"))
     }
+}
+
+/// Convert a Fortran format for values into one for a header.
+///
+/// Fixed formats will exchange logical, integer, and real fields
+/// for character fields with the same width. Existing character,
+/// skip, and "any" fields are unchanged.
+pub fn value_to_header_fmt(fmt: FortFormat) -> FortFormat {
+    let Some(old_fields) = fmt.into_fields() else {
+        return FortFormat::ListDirected;
+    };
+    let new_fields = old_fields
+        .into_iter()
+        .map(|f| match f {
+            FortField::Char { width } => FortField::Char { width },
+            FortField::Logical { width }
+            | FortField::Integer {
+                width,
+                zeros: _,
+                base: _,
+            }
+            | FortField::Real {
+                width,
+                precision: _,
+                fmt: _,
+                scale: _,
+            } => FortField::Char { width: Some(width) },
+            FortField::Skip => FortField::Skip,
+            FortField::Any => FortField::Any,
+        })
+        .collect_vec();
+    FortFormat::Fixed(new_fields)
 }
 
 #[cfg(test)]

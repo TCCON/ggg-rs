@@ -1,13 +1,24 @@
+use indexmap::IndexMap;
 use itertools::izip;
 use uom::si::{angle::degree, f32::Angle};
 
 use crate::data_structures::Level2Data;
 
 pub(crate) trait L2DataFilterer {
+    /// Return a vector of indices in `data` considered good quality.
     fn get_good_spectra(&self, data: &Level2Data) -> Vec<usize>;
-    fn subset_l2_data(&self, data: Level2Data) -> Level2Data {
+
+    /// Subset `data` to good quality data only.
+    ///
+    /// Returns the subset data as well as a mapping of the new indicies
+    /// to the original indices. That is, in the map, for key/value pair
+    /// `(k, v)`, `k` is the index in the filtered data and `v` the
+    /// corresponding index in the original data.
+    fn subset_l2_data(&self, data: Level2Data) -> (Level2Data, IndexMap<usize, usize>) {
         let ii_good = self.get_good_spectra(&data);
-        data.subset(&ii_good)
+        let filtered_to_orig_index = IndexMap::from_iter(ii_good.iter().copied().enumerate());
+        let subset_data = data.subset(&ii_good);
+        (subset_data, filtered_to_orig_index)
     }
 }
 
@@ -79,7 +90,7 @@ mod tests {
         let l2_data =
             read_file(&input_file, &co2_bin_def()).expect("Reading test input fail should succeed");
         let filterer = BaseDataFilterer::default();
-        let filtered_l2_data = filterer.subset_l2_data(l2_data);
+        let (filtered_l2_data, _) = filterer.subset_l2_data(l2_data);
 
         let expected_ds = netcdf::open(expected_file)
             .expect("Should be able to open the file with expected values");
