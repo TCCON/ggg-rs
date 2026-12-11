@@ -358,6 +358,43 @@ pub fn site_id_from_filename(p: &Path) -> Result<String, GggError> {
     Ok(site_id)
 }
 
+/// Extract the start or end date from a file named like "xxYYYYMMDD_YYYYMMDD.*"
+pub fn datestr_from_file(p: &Path, end: bool) -> error_stack::Result<String, GggError> {
+    let name = p
+        .file_name()
+        .ok_or_else(|| GggError::Context(format!("could not get base name of {}", p.display())))?
+        .to_string_lossy();
+
+    let stem = name
+        .split('.')
+        .next()
+        .ok_or_else(|| GggError::Context(format!("file name '{name}' contained no parts?")))?;
+
+    // Assumes a name like xxYYYYMMDD_YYYYMMDD.private.nc, we should now have the xxYYYYMMDD_YYYYMMDD part.
+    let Some((first, second)) = stem.split_once('_') else {
+        return Err(
+            GggError::Context(format!("file stem '{stem}' did not contain an underscore")).into(),
+        );
+    };
+
+    if end {
+        if second.len() == 8 {
+            return Ok(second.to_string());
+        } else {
+            return Err(GggError::Context(format!("second part of stem '{stem}' ({second}) is not 8 bytes, so is not a year/month/day")))?;
+        }
+    } else {
+        let i = first.char_indices().nth(2).map(|(i, _)| i)
+        .ok_or_else(|| GggError::Context(format!("first part of stem '{stem}' did not have 3 characters, so could not extract the start date")))?;
+        let dstr = &first[i..];
+        if dstr.len() == 8 {
+            return Ok(dstr.to_string());
+        } else {
+            return Err(GggError::Context(format!("first part of stem '{stem}' ({first}) did not have 8 bytes left after removing the first two characters, so is not a year/month/day")))?;
+        }
+    }
+}
+
 /// An enum describing what kind of fitting run this is, e.g. ground-based or laboratory.
 ///
 /// This can be created from a path to a file where the first letter of the extension

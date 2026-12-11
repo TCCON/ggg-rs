@@ -69,13 +69,22 @@ impl AttrMergeStrat for CFUnitsResolver {
         let curr_str = get_attr_as_string(curr_val)?;
         let new_str = get_attr_as_string(&new_val)?;
 
+        if curr_str == new_str {
+            return Ok(None);
+        }
+
         let curr_norm_str = if curr_str == "" { "1" } else { curr_str };
         let new_norm_str = if new_str == "" { "1" } else { new_str };
 
+        // If the current units matches the new units after normalizing, keep the
+        // first units.
         if new_norm_str == curr_str {
             return Ok(None);
         }
 
+        // If (somehow) the two units were the same after normalizing, update to the
+        // normalized units. Since we only convert the empty string to "1" during normalization,
+        // we shouldn't really get here.
         if new_norm_str == curr_norm_str {
             return Ok(Some(netcdf::AttributeValue::Str(curr_norm_str.to_string())));
         }

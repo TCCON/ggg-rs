@@ -1373,30 +1373,47 @@ where
 ///
 /// - [`get_string_attr_from_file`]: for when you have the file open, but need to
 /// get an attribute from another variable.
+/// - [`convert_attr_to_string`]: for converting an existing [`netcdf::AttributeValue`]
+/// to a string.
 pub fn get_string_attr<O: GetNcAttr>(
     object: O,
     attr: &str,
 ) -> error_stack::Result<String, GggNcError> {
-    let vres = object.get_attr_val(attr)?;
-    let type_descr = descr_attval_type(&vres);
-    match vres {
+    let value = object.get_attr_val(attr)?;
+    convert_attr_to_string(value).change_context_lazy(|| {
+        GggNcError::Context(format!(
+            "error occurred converting attribute '{attr}' on {} to a string",
+            object.description()
+        ))
+    })
+}
+
+/// Convert a [`netcdf::AttributeValue`] to a string.
+pub fn convert_attr_to_string(
+    value: netcdf::AttributeValue,
+) -> error_stack::Result<String, GggNcError> {
+    let type_descr = descr_attval_type(&value);
+    match value {
         netcdf::AttributeValue::Strs(mut strings) => {
             if strings.is_empty() {
                 Ok("".to_string())
             } else if strings.len() == 1 {
                 Ok(strings.pop().expect("vec should have 1 element"))
             } else {
-                Err(GggNcError::Custom(format!("Could not convert attribute '{attr}' (type = {type_descr}) on {} to a string; it contained {} strings", object.description(), strings.len())).into())
+                Err(GggNcError::Custom(format!(
+                    "Could not convert {type_descr} attribute to a string; it contained {} strings",
+                    strings.len()
+                ))
+                .into())
             }
         }
         _ => {
             // Catch-all that supports scalar strings, most other
             // types will likely error (but maybe byte types convert)
-            let sres: Result<String, _> = vres.try_into();
+            let sres: Result<String, _> = value.try_into();
             sres.change_context_lazy(|| {
                 GggNcError::context(format!(
-                    "Could not convert attribute '{attr}' (type = {type_descr}) on {} to a string",
-                    object.description()
+                    "Could not convert {type_descr} attribute to a string",
                 ))
             })
         }
