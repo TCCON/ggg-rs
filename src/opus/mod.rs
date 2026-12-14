@@ -736,41 +736,23 @@ impl IgramHeader {
         // First split off any extra 1 or 2 at the end
         let (search_param, channel_blocks) = if parameter.len() == 3 {
             (parameter, None)
-        } else if parameter.len() == 4 {
+        } else if parameter.len() >= 4 && parameter.len() <= 5 {
             let i3 = parameter
                 .char_indices()
                 .nth(3)
                 .map(|(i, _)| i)
                 .unwrap_or(parameter.len());
             let sp = &parameter[..i3];
-            let c = match parameter.chars().last() {
-                Some('1') => Some(BrukerBlockType::primary_detector_blocks()),
-                Some('2') => Some(BrukerBlockType::secondary_detector_blocks()),
-                Some(c) => {
-                    log::warn!(
-                        "Fourth character of the parameter name should be a 1 or 2, not {c}"
-                    );
-                    None
-                }
-                None => None,
-            };
-            (sp, c)
-        } else if parameter.len() == 5 {
-            let i3 = parameter
-                .char_indices()
-                .nth(3)
-                .map(|(i, _)| i)
-                .unwrap_or(parameter.len());
-            let sp = &parameter[..i3];
-            let chan = parameter.chars().nth_back(1).unwrap_or(' ');
-            let data = parameter.chars().nth_back(0).unwrap_or(' ');
-            let c = match (chan, data) {
-                ('1', 'i') | ('1', 'I') => Some(BrukerBlockType::primary_igram_blocks()),
-                ('1', 's') | ('1', 'S') => Some(BrukerBlockType::primary_spectrum_blocks()),
-                ('2', 'i') | ('2', 'I') => Some(BrukerBlockType::secondary_igram_blocks()),
-                ('2', 's') | ('2', 'S') => Some(BrukerBlockType::secondary_spectrum_blocks()),
-                (a, b) => {
-                    log::warn!("Fourth character of the parameter name should be a 1 or 2 and fifth should be I, i, S, or S, got {a} and {b}");
+            let suf = parameter[i3..].trim_end();
+            let c = match suf {
+                "1" => Some(BrukerBlockType::primary_detector_blocks()),
+                "2" => Some(BrukerBlockType::secondary_detector_blocks()),
+                "1i" | "1I" => Some(BrukerBlockType::primary_igram_blocks()),
+                "1s" | "1S" => Some(BrukerBlockType::primary_spectrum_blocks()),
+                "2i" | "2I" => Some(BrukerBlockType::secondary_igram_blocks()),
+                "2s" | "2S" => Some(BrukerBlockType::secondary_spectrum_blocks()),
+                _ => {
+                    log::warn!("Unknown fourth and possibly fifth characters '{suf}' in opus parameter abbreviation: expected the fourth to be '1' or '2' and the fifth (if present) to be 'i', 'I', 's', or 'S'");
                     None
                 }
             };
@@ -791,7 +773,7 @@ impl IgramHeader {
         let matching_params = if let Some(blocks_to_keep) = channel_blocks {
             matching_params
                 .into_iter()
-                .filter(|(b, v)| blocks_to_keep.contains(*b))
+                .filter(|(b, _)| blocks_to_keep.contains(*b))
                 .collect_vec()
         } else {
             matching_params

@@ -86,9 +86,7 @@ plotting = ["dep:plotly"]
 test-utils = ["dep:anyhow"]
 
 [lib]
-# cdylib is needed to make the Python bindings
-# lib should produce the normal Rust library
-crate-type = ["lib", "cdylib"]
+crate-type = ["lib"]
 
 [[bin]]
 name = "bin2nc"
