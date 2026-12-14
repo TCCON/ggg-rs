@@ -1,13 +1,29 @@
-use std::{collections::HashMap, io::BufRead, path::{Path, PathBuf}, process::ExitCode};
+use std::{collections::HashMap, path::PathBuf, process::ExitCode};
 
 use clap::Parser;
-use clap_verbosity_flag::{Verbosity, InfoLevel};
+use clap_verbosity_flag::{InfoLevel, Verbosity};
 use error_stack::ResultExt;
-use ggg_rs::{cit_spectrum_name::{CitDetector, CitSpectrumName, NoDetectorSpecName}, collation::{collate_results, parse_window_name, CollationError, CollationIndexer, CollationMode, CollationPrefixer, CollationResult}, output_files::ProgramVersion, runlogs::{FallibleRunlog, RunlogDataRec}, utils::get_ggg_path};
-use log4rs::{encode::pattern::PatternEncoder, append::console::{ConsoleAppender, Target}, Config, config::{Appender, Root}};
+use ggg_rs::{
+    cit_spectrum_name::{CitDetector, CitSpectrumName, NoDetectorSpecName},
+    collation::{
+        collate_results, CollationError, CollationIndexer, CollationMode, CollationResult,
+    },
+    logging::init_logging,
+    o2_dmf::{make_boxed_o2_dmf_provider, O2DmfCli},
+    readers::{
+        runlogs::{FallibleRunlog, RunlogDataRec},
+        ProgramVersion,
+    },
+    tccon::input_config::TcconWindowPrefixes,
+    utils::GggCompatibilityCli,
+};
 
 fn main() -> ExitCode {
-    if let Err(e) = main_inner() {
+    let clargs = CollateCli::parse();
+    // This moved outside main_inner() for now to avoid panics during tests
+    // calling main_inner and trying to initialize logging more than once.
+    init_logging(clargs.verbosity.log_level_filter());
+    if let Err(e) = main_inner(clargs) {
         eprintln!("ERROR: {e:?}");
         ExitCode::FAILURE
     } else {
@@ -16,38 +32,51 @@ fn main() -> ExitCode {
 }
 
 // TODO:
-// - Verbosity CL flag
-// - After fortformat alignment issue fixed, use that SerSettings::left_align_str instead of padding
-//   the string ourselves.
 // - Test the mid-IR windows (visible seems ok)
 
-fn main_inner() -> error_stack::Result<(), CollationError> {
-    let clargs = CollateCli::parse();
-    init_logging(clargs.verbosity.log_level_filter());
+fn main_inner(clargs: CollateCli) -> error_stack::Result<(), CollationError> {
     let multiggg_file = PathBuf::from(&clargs.multiggg_file);
-    let collate_version = ProgramVersion { 
+    let collate_version = ProgramVersion {
         program: "collate_tccon_results".to_string(),
         version: "Version 1.0".to_string(),
         date: "2024-04-28".to_string(),
-        authors: "JLL".to_string()
+        authors: "JLL".to_string(),
     };
     let indexer = TcconColIndexer::new(clargs.primary_detector);
 
     // I think eventually we will require a prefix file. But for now, I want to be able to use
     // this without needing a prefix file.
     let prefixer = if let Some(p) = clargs.prefix_file {
-        Some(TcconColPrefixer::new(&p)?)
+        Some(TcconWindowPrefixes::new(&p).change_context_lazy(|| {
+            CollationError::custom("Error getting the detector prefixes")
+        })?)
     } else {
-        let gggpath = get_ggg_path().change_context_lazy(|| CollationError::custom("could not get GGGPATH"))?;
-        let default_file = gggpath.join("tccon").join("secondary_prefixes.dat");
-        if default_file.exists() {
-            Some(TcconColPrefixer::new(&default_file)?)
-        } else {
-            log::warn!("No prefix file specified and default file ({}) not found, will not use any prefixes for secondary detector windows", default_file.display());
-            None
-        }
+        TcconWindowPrefixes::new_standard_opt().change_context_lazy(|| {
+            CollationError::custom("Error getting the detector prefixes from the standard file")
+        })?
     };
-    collate_results(&multiggg_file, indexer, prefixer, clargs.mode, collate_version, clargs.write_nts)
+
+    let run_dir = clargs.multiggg_file.parent().ok_or_else(|| {
+        CollationError::CouldNotFind("parent directory of the multiggg.sh file".to_string())
+    })?;
+    let o2_provider = make_boxed_o2_dmf_provider(&clargs.o2_dmf_args, run_dir)
+        .change_context_lazy(|| {
+            CollationError::custom(
+                "An error occurred while setting up the O2 mean mole fraction provider",
+            )
+        })?;
+
+    collate_results(
+        &multiggg_file,
+        indexer,
+        prefixer,
+        o2_provider,
+        clargs.mode,
+        collate_version,
+        clargs.output_dir.as_deref(),
+        clargs.write_nts,
+        clargs.compatibility.into(),
+    )
 }
 
 #[derive(Debug, clap::Parser)]
@@ -61,7 +90,7 @@ struct CollateCli {
     /// .col files will be read from the same directory as this file,
     /// and any relative paths needed in the .col headers will be interpreted
     /// as relative to that directory
-    #[clap(short='m', long, default_value = "./multiggg.sh")]
+    #[clap(short = 'm', long, default_value = "./multiggg.sh")]
     multiggg_file: PathBuf,
 
     /// Which detector is considered the "primary" detector; this will affect
@@ -80,7 +109,7 @@ struct CollateCli {
     /// Write out "collate_results.nts" listing spectra with a ZPD time earlier than
     /// the preceding spectrum in the runlog. This is not written by default, because
     /// collate_tccon_results does not rely on the runlog to be time-ordered.
-    #[clap(short='n', long)]
+    #[clap(short = 'n', long)]
     write_nts: bool,
 
     /// Path to the file that defines the specie's prefixes for different frequency
@@ -90,26 +119,18 @@ struct CollateCli {
     prefix_file: Option<PathBuf>,
 
     #[command(flatten)]
+    o2_dmf_args: O2DmfCli,
+
+    /// What directory to write the output into. If not given, then output will be written
+    /// in the same directory as the multiggg.sh file.
+    #[clap(short = 'o', long)]
+    output_dir: Option<PathBuf>,
+
+    #[command(flatten)]
+    compatibility: GggCompatibilityCli,
+
+    #[command(flatten)]
     verbosity: Verbosity<InfoLevel>,
-}
-
-fn init_logging(level: log::LevelFilter) {
-    // Eventually it might make sense to log to a file as well, so that
-    // ALL of the issues that happened during post processing are captured.
-    let stderr = ConsoleAppender::builder()
-        .encoder(Box::new(PatternEncoder::new("{h({d(%Y-%m-%d %H:%M:%S)} [{l}] from line {L} in {M})} - {m}{n}")))
-        .target(Target::Stderr)
-        .build();
-
-    let config = Config::builder()
-        .appender(Appender::builder().build("stderr", Box::new(stderr)))
-        .build(
-            Root::builder()
-                .appender("stderr")
-                .build(level)
-        ).expect("Failed to configure logger");
-
-    log4rs::init_config(config).expect("Failed to initialize logger");
 }
 
 #[derive(Debug)]
@@ -122,7 +143,12 @@ struct TcconColIndexer {
 
 impl TcconColIndexer {
     fn new(primary_detector: CitDetector) -> Self {
-        Self { primary_detector, index_map: HashMap::new(), neg_timesteps: vec![], runlog_data: vec![] }
+        Self {
+            primary_detector,
+            index_map: HashMap::new(),
+            neg_timesteps: vec![],
+            runlog_data: vec![],
+        }
     }
 }
 
@@ -135,11 +161,13 @@ impl CollationIndexer for TcconColIndexer {
         let mut prev_rec: Option<RunlogDataRec> = None;
         let mut idx = 0;
 
-
         for rec in runlog_iter {
-            let mut rec = rec.map_err(|e| CollationError::could_not_read_file(
-                format!("error occurred while reading one line of the runlog: {e}"), runlog
-            ))?;
+            let rec = rec.map_err(|e| {
+                CollationError::could_not_read_file(
+                    format!("error occurred while reading one line of the runlog: {e}"),
+                    runlog,
+                )
+            })?;
 
             if let Some(was) = prev_rec {
                 let time_was = was.zpd_time();
@@ -157,10 +185,12 @@ impl CollationIndexer for TcconColIndexer {
                 }
             }
 
-            let nd_spec = NoDetectorSpecName::new(&rec.spectrum_name)
-                .map_err(|e| CollationError::custom(
-                    format!("Could not parse spectrum name '{}': {e}", rec.spectrum_name)
-                ))?;
+            let nd_spec = NoDetectorSpecName::new(&rec.spectrum_name).map_err(|e| {
+                CollationError::custom(format!(
+                    "Could not parse spectrum name '{}': {e}",
+                    rec.spectrum_name
+                ))
+            })?;
 
             if Some(&nd_spec) == last_spec.as_ref() {
                 // ignore this spectrum; it's a second detector for the same observation as the last one
@@ -170,10 +200,6 @@ impl CollationIndexer for TcconColIndexer {
                     rec.spectrum_name
                 )));
             } else {
-                // TODO: fix fortran format to handle left-aligning - there's something broken that's not propagating 
-                // settings through when serializing a structure it seems. For now this is a workaround to make sure
-                // the spectrum names are left aligned.
-                rec.spectrum_name = format!("{:57}", rec.spectrum_name);
                 self.index_map.insert(nd_spec.clone(), idx);
                 self.runlog_data.push(rec.clone());
                 idx += 1;
@@ -182,37 +208,50 @@ impl CollationIndexer for TcconColIndexer {
 
             prev_rec = Some(rec);
         }
-        
+
         Ok(())
     }
 
     fn get_row_index(&self, spectrum: &str) -> CollationResult<usize> {
-        let nd_spec = NoDetectorSpecName::new(spectrum)
-            .map_err(|e| CollationError::custom(
-                format!("Could not parse spectrum name '{}': {e}", spectrum)
-            ))?;
+        let nd_spec = NoDetectorSpecName::new(spectrum).map_err(|e| {
+            CollationError::custom(format!("Could not parse spectrum name '{}': {e}", spectrum))
+        })?;
 
-        self.index_map.get(&nd_spec).ok_or_else(|| CollationError::custom(
-            format!("Cannot find spectrum '{}' in the runlog (ignoring the detector).", spectrum)
-        )).map(|i| *i)
+        self.index_map
+            .get(&nd_spec)
+            .ok_or_else(|| {
+                CollationError::custom(format!(
+                    "Cannot find spectrum '{}' in the runlog (ignoring the detector).",
+                    spectrum
+                ))
+            })
+            .map(|i| *i)
     }
 
-    fn get_runlog_data(&self) -> CollationResult<&[ggg_rs::runlogs::RunlogDataRec]> {
+    fn get_runlog_data(&self) -> CollationResult<&[ggg_rs::readers::runlogs::RunlogDataRec]> {
         Ok(&self.runlog_data)
     }
 
     fn get_negative_runlog_timesteps(&self) -> CollationResult<&[(RunlogDataRec, RunlogDataRec)]> {
         Ok(&self.neg_timesteps)
     }
-    
+
     fn do_replace_value(&self, new_spectrum: &str, column_name: &str) -> CollationResult<bool> {
         // For standard TCCON use, we want auxiliary data like the time, met, zmin, etc. to come from
         // the primary detector (usually InGaAs) because that detector provides the key CO2 and CH4
         // products.
-        if ggg_rs::output_files::AuxData::postproc_fields_str().contains(&column_name) {
-            let new_spectrum: CitSpectrumName = new_spectrum.parse().map_err(|e| CollationError::parsing_error(
-                format!("could not parse spectrum name '{new_spectrum}': {e}")
-            ))?;
+        // As in the default implementation, we assume that using the current compatibility is
+        // reasonable; i.e., we want to check against the biggest list of auxiliary fields.
+        if ggg_rs::readers::postproc_files::AuxData::postproc_fields_str(
+            ggg_rs::utils::GggCompatibility::Current,
+        )
+        .contains(&column_name)
+        {
+            let new_spectrum: CitSpectrumName = new_spectrum.parse().map_err(|e| {
+                CollationError::parsing_error(format!(
+                    "could not parse spectrum name '{new_spectrum}': {e}"
+                ))
+            })?;
             if new_spectrum.detector() == self.primary_detector {
                 Ok(true)
             } else {
@@ -224,80 +263,93 @@ impl CollationIndexer for TcconColIndexer {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use ggg_rs::o2_dmf::DEFAULT_O2_DMF;
+    use ggg_rs::test_utils::{compare_output_text_files, remove_file_if_exists};
+    use ggg_rs::utils::GggCompatibilityInput;
 
-struct TcconColPrefixer {
-    ranges: Vec<(f32, f32, String)>,
-    all_prefixes: Vec<String>,
-}
+    use super::*;
 
-impl TcconColPrefixer {
-    fn new(prefix_file: &Path) -> error_stack::Result<Self, CollationError> {
-        let f = std::fs::File::open(prefix_file)
-            .change_context_lazy(|| CollationError::could_not_read_file("failed to open", prefix_file))?;
-        let rdr = std::io::BufReader::new(f);
-        let mut ranges = vec![];
-        let mut all_prefixes = vec![];
-        for (iline, line) in rdr.lines().enumerate() {
-            let line = line.change_context_lazy(|| CollationError::could_not_read_file(
-                format!("failed to read line {}", iline+1), prefix_file)
-            )?;
-            let line = line.trim();
-
-            if line.starts_with(":") || line.is_empty() {
-                // comment or empty line
-                continue;
-            }
-
-            let mut parts = line.split_ascii_whitespace();
-            let start_wn = parts.next().ok_or_else(|| CollationError::could_not_read_file(
-                    format!("line {} did not include a starting wavenumber", iline+1), prefix_file)
-            )?;
-            let end_wn = parts.next().ok_or_else(|| CollationError::could_not_read_file(
-                format!("line {} did not include an ending wavenumber", iline+1), prefix_file)
-            )?;
-            let prefix = parts.next().unwrap_or("").to_string();
-
-            let start_wn = start_wn.parse::<f32>().change_context_lazy(|| CollationError::could_not_read_file(
-                format!("starting wavenumber on line {} is not a valid number", iline+1), prefix_file)
-            )?;
-            let end_wn = end_wn.parse::<f32>().change_context_lazy(|| CollationError::could_not_read_file(
-                format!("starting wavenumber on line {} is not a valid number", iline+1), prefix_file)
-            )?;
-            
-            if !prefix.is_empty() {
-                all_prefixes.push(prefix.clone())
-            }
-            ranges.push((start_wn, end_wn, prefix));
-        }
-        
-        Ok(Self { ranges, all_prefixes })
+    #[test]
+    fn test_collate_pa_benchmark_vsw() {
+        test_inner(
+            CollationMode::VerticalColumns,
+            GggCompatibilityInput::Current,
+            "pa_ggg_benchmark.vsw",
+        );
     }
-}
 
-impl CollationPrefixer for TcconColPrefixer {
-    fn set_provided_windows<P: AsRef<Path>>(&mut self, _col_files: &[P]) {}
+    #[test]
+    fn test_collate_pa_benchmark_vsw_stable() {
+        // This will test that we correctly produce a .vsw file compatible
+        // with the previous release of GGG
+        test_inner(
+            CollationMode::VerticalColumns,
+            GggCompatibilityInput::Stable,
+            "pa_ggg_benchmark.vsw",
+        );
+    }
 
-    fn get_prefix(&self, window: &str) -> Result<&str, CollationError> {
-        let (_, center) = parse_window_name(window)?;
+    #[test]
+    fn test_collate_pa_benchmark_tsw() {
+        test_inner(
+            CollationMode::VmrScaleFactors,
+            GggCompatibilityInput::Current,
+            "pa_ggg_benchmark.tsw",
+        );
+    }
 
-        for (start, end, prefix) in self.ranges.iter() {
-            if start <= &center && end > &center {
-                if !prefix.is_empty() && window.starts_with(prefix) {
-                    log::warn!("Window {window} already begins with {prefix}. Please update your post processing to avoid adding this prefix yourself.");
-                    return Ok("")
-                } else if self.all_prefixes.iter().any(|p| window.starts_with(p)) {
-                    return Err(CollationError::custom(
-                        format!("Window {window} begins with a prefix it should not.")
-                    ))
-                } else {
-                    return Ok(&prefix)
-                }
-            }
-        }
+    #[test]
+    fn test_collate_pa_benchmark_tsw_stable() {
+        // This will test that we correctly produce a .vsw file compatible
+        // with the previous release of GGG
+        test_inner(
+            CollationMode::VmrScaleFactors,
+            GggCompatibilityInput::Stable,
+            "pa_ggg_benchmark.tsw",
+        );
+    }
 
+    fn test_inner(mode: CollationMode, compat: GggCompatibilityInput, out_file_name: &str) {
+        let subdir = match compat {
+            GggCompatibilityInput::Current => "collate-tccon-results",
+            GggCompatibilityInput::Stable => "collate-tccon-results-stable",
+            GggCompatibilityInput::GGG2020 => "collate-tccon-results-ggg2020",
+        };
 
-        Err(CollationError::custom(
-            format!("Window {window} does not have a prefix defined; frequency center ({center}) is ou")
-        ))
+        let crate_root = env!("CARGO_MANIFEST_DIR");
+        let input_dir = PathBuf::from(crate_root)
+            .join("test-data")
+            .join("inputs")
+            .join("collate-tccon-results");
+        let expected_dir = PathBuf::from(crate_root)
+            .join("test-data")
+            .join("expected")
+            .join(subdir);
+        let output_dir = PathBuf::from(crate_root)
+            .join("test-data")
+            .join("outputs")
+            .join(subdir);
+        remove_file_if_exists(&output_dir.join(out_file_name))
+            .expect("Should be able to delete existing output file");
+
+        let clargs = CollateCli {
+            mode,
+            multiggg_file: input_dir.join("multiggg.sh"),
+            primary_detector: CitDetector::InGaAs,
+            write_nts: false,
+            prefix_file: Some(input_dir.join("secondary_prefixes.dat")),
+            o2_dmf_args: O2DmfCli {
+                fixed_o2_dmf: Some(DEFAULT_O2_DMF),
+                o2_dmf_file: None,
+            },
+            output_dir: Some(output_dir.clone()),
+            compatibility: GggCompatibilityCli::new(compat),
+            verbosity: Verbosity::new(0, 0),
+        };
+        main_inner(clargs).expect("running collation should succeed");
+
+        compare_output_text_files(&expected_dir, &output_dir, out_file_name);
     }
 }

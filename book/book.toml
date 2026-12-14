@@ -1,0 +1,17 @@
+[book]
+authors = ["Joshua Laughner"]
+language = "en"
+src = "src"
+title = "GGG-RS User Guide"
+
+[output.html]
+git-repository-url = "https://github.com/TCCON/ggg-rs"
+fold = { enable = true, level = 2 }
+additional-css = ["./mdbook-admonish.css"]
+
+[output.linkcheck]
+
+# https://github.com/tommilligan/mdbook-admonish?tab=readme-ov-file
+[preprocessor.admonish]
+command = "mdbook-admonish"
+assets_version = "3.1.0" # do not edit: managed by `mdbook-admonish install`

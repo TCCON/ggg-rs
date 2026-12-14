@@ -2,7 +2,7 @@ use std::{fmt::Display, path::PathBuf, process::ExitCode};
 
 use clap::Parser;
 use error_stack::ResultExt;
-use ggg_rs::output_files;
+use ggg_rs::readers::postproc_files::open_and_iter_postproc_file;
 
 fn main() -> ExitCode {
     if let Err(e) = main_inner() {
@@ -11,22 +11,23 @@ fn main() -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
-
 }
 
 fn main_inner() -> error_stack::Result<(), CliError> {
     let clargs = Cli::parse();
-    let it = output_files::open_and_iter_postproc_file(&clargs.file)
+    let (_, it) = open_and_iter_postproc_file(&clargs.file)
         .change_context_lazy(|| "Error opening file".into())?;
 
     for col in clargs.columns.iter() {
         print!("{col:15}");
     }
     println!("");
-    
+
     let mut missing_cols: Vec<&str> = vec![];
     for (irow, row) in it.enumerate() {
-        let row = row.change_context_lazy(|| format!("Error reading data row {} from file", irow+1).into())?;
+        let row = row.change_context_lazy(|| {
+            format!("Error reading data row {} from file", irow + 1).into()
+        })?;
         for col in clargs.columns.iter() {
             if let Some(val) = row.get_numeric_field(col) {
                 if val.abs() < 1e-3 || val.abs() > 1e4 {
@@ -51,7 +52,11 @@ fn main_inner() -> error_stack::Result<(), CliError> {
     }
 
     if !missing_cols.is_empty() {
-        eprintln!("Warning: {} columns were absent from the header: {}", missing_cols.len(), missing_cols.join(", "));
+        eprintln!(
+            "Warning: {} columns were absent from the header: {}",
+            missing_cols.len(),
+            missing_cols.join(", ")
+        );
     }
 
     Ok(())

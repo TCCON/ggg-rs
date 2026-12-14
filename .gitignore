@@ -1,3 +1,5 @@
 /target
+.condaenv
 .DS_Store
 .pyenv
+**/*.npy

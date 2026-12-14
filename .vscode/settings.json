@@ -1,7 +1,19 @@
 {
   "rust-analyzer.cargo.features": [
-    "python"
+    "netcdf",
+    "inprogress",
   ],
-  "rust-analyzer.cargo.noDefaultFeatures": true, 
+  // To compile with pre-built netCDF and HDF5 libraries,
+  // you would set GGGRS_NCDIR in your shell's .*rc file
+  // to point to the directory that contains a lib subdirectory
+  // with libnetcdf* and libhdf5*.
+  "rust-analyzer.server.extraEnv": {
+    "HDF5_DIR": "${env:GGGRS_NCDIR}",
+    "NETCDF_DIR": "${env:GGGRS_NCDIR}",
+    "RUSTFLAGS": "-C link-args=-Wl,-rpath,${env:GGGRS_NCDIR}/lib"
+  },
+  "rust-analyzer.cargo.noDefaultFeatures": true,
   "rust-analyzer.showUnlinkedFileNotification": false,
+  "cmake.configureOnOpen": false,
+  "makefile.configureOnOpen": false,
 }
