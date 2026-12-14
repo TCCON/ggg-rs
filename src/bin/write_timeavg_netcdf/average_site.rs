@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use error_stack::ResultExt;
 
@@ -6,6 +6,7 @@ use crate::{average_site::read_l2::SourceBinDef, data_structures::AllSitesMetaAt
 
 mod assign_l2_time_bins;
 mod average_time_bins;
+mod binning_report;
 mod filter_l2;
 mod filter_time_bins;
 pub(super) mod read_l2;
@@ -16,6 +17,7 @@ pub(super) fn average_site_driver(
     gas_defs: &[SourceBinDef],
     bin_width: chrono::Duration,
     min_obs_per_bin: Option<u64>,
+    write_binning_reports: bool,
 ) -> error_stack::Result<(), CliError> {
     let site_id = ggg_rs::utils::site_id_from_filename(l2_file)
         .change_context_lazy(|| CliError::context("Error getting site ID from filename"))?;
@@ -43,7 +45,7 @@ pub(super) fn average_site_driver(
         let l2_data = read_l2::read_file(l2_file, &var_def).change_context_lazy(|| {
             CliError::context(format!("Error reading file {}", l2_file.display()))
         })?;
-        let filtered_l2_data = l2_filterer.subset_l2_data(l2_data);
+        let (filtered_l2_data, filtered_to_orig_inds) = l2_filterer.subset_l2_data(l2_data);
         let l2_time_bins =
             l2_binner.assign_solar_time_bin(filtered_l2_data.solar_time.view(), bin_width);
         let binned_data = bin_averager.compute_bins(&filtered_l2_data, &l2_time_bins, 1.0);
@@ -89,6 +91,31 @@ pub(super) fn average_site_driver(
             .change_context_lazy(|| {
                 CliError::context("Error writing the additional bin_flag attributes")
             })?;
+
+        if write_binning_reports {
+            let report_file = make_report_name(output_file, var_def).change_context_lazy(|| {
+                CliError::Context(format!(
+                    "error deriving report file path for gas {} in output file {}",
+                    var_def.output_group,
+                    output_file.display()
+                ))
+            })?;
+            binning_report::write_bin_report(
+                &report_file,
+                l2_file,
+                &filtered_l2_data,
+                &binned_data,
+                &l2_time_bins,
+                &filtered_to_orig_inds,
+            )
+            .change_context_lazy(|| {
+                CliError::Context(format!(
+                    "error writing bin report for gas {} in output file {}",
+                    var_def.output_group,
+                    output_file.display()
+                ))
+            })?;
+        }
     }
 
     let mut out_root = output_ds.root_mut().ok_or_else(|| {
@@ -129,6 +156,29 @@ pub(super) fn average_site_driver(
     Ok(())
 }
 
+fn make_report_name(
+    output_file: &Path,
+    gas: &SourceBinDef,
+) -> error_stack::Result<PathBuf, CliError> {
+    let out_dir = output_file
+        .parent()
+        .ok_or_else(|| CliError::custom("could not get output directory from output file"))?;
+
+    let out_name = out_dir
+        .file_stem()
+        .ok_or_else(|| CliError::custom("Could not get name of output file"))?
+        .to_str()
+        .ok_or_else(|| CliError::custom("could not convert output file name to UTF-8"))?
+        .split(".")
+        .next()
+        .ok_or_else(|| {
+            CliError::custom("could not get part of output file name before first period")
+        })?;
+
+    let report_name = format!("{out_name}.timeavg.{}_binning.dat", gas.output_group);
+    Ok(out_dir.join(report_name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,7 +186,7 @@ mod tests {
         common_test::{check_station_meta_attrs, check_timeavg_data, CheckTimeAvgFields},
         data_structures::{Gas, TimeAvgData},
     };
-    use ggg_rs::test_utils::{init_test_logging, NCDF_F32_DEFAULT_FILL};
+    use ggg_rs::test_utils::{self, init_test_logging, NCDF_F32_DEFAULT_FILL};
     use read_l2::co2_bin_def;
 
     #[test]
@@ -160,6 +210,7 @@ mod tests {
             &[co2_bin_def()],
             chrono::Duration::minutes(30),
             None,
+            true,
         )
         .expect("End-to-end run should not error");
 
@@ -192,5 +243,14 @@ mod tests {
         // Last, check the values of the key metadata attributes that we should copy over
         // The test uses Park Falls, which is station ID 29 as of 27 Oct 2029
         check_station_meta_attrs(&expected_ds, &test_grp, 29);
+
+        // We also check the report
+        let output_dir = test_dir.join("outputs/write-timeavg-netcdf/averaging/");
+        let expected_dir = test_dir.join("expected/write-timeavg-netcdf/averaging/");
+        test_utils::compare_output_text_files(
+            &expected_dir,
+            &output_dir,
+            "averaging.timeavg.CO2_binning.dat",
+        );
     }
 }

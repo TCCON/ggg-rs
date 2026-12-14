@@ -105,7 +105,7 @@ mod tests {
         let l2_data =
             read_file(&input_file, &co2_bin_def()).expect("Reading test input fail should succeed");
         let filterer = BaseDataFilterer::default();
-        let filtered_l2_data = filterer.subset_l2_data(l2_data);
+        let (filtered_l2_data, _) = filterer.subset_l2_data(l2_data);
         let solar_time_bins = BaseTimeBinAssigner.assign_solar_time_bin(
             filtered_l2_data.solar_time.view(),
             chrono::Duration::minutes(30),

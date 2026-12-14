@@ -196,6 +196,7 @@ where
 ///     solzen: Array1<Angle>
 /// }
 /// ```
+#[cfg(feature = "netcdf")]
 pub fn map_values_to_quantity<Q, T, D>(
     arr: ndarray::Array<T, D>,
     _rs_name: &str,

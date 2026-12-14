@@ -14,6 +14,7 @@ use fortformat::{
 use ggg_rs::{
     math_utils::{RunningExtrema, RunningMean},
     units::ratio::serialize_opt_in,
+    utils,
 };
 use log::debug;
 use uom::si::f32::Ratio;
@@ -105,34 +106,7 @@ impl<'f> TimeavgComparison<'f> {
     }
 
     fn header_fortran_format() -> FortFormat {
-        let mut fields = vec![];
-        for val_field in Self::fortran_format().iter_fields() {
-            let head_field = match val_field {
-                FortField::Char { width } => FortField::Char { width: *width },
-                FortField::Logical { width } => FortField::Char {
-                    width: Some(*width),
-                },
-                FortField::Integer {
-                    width,
-                    zeros: _,
-                    base: _,
-                } => FortField::Char {
-                    width: Some(*width),
-                },
-                FortField::Real {
-                    width,
-                    precision: _,
-                    fmt: _,
-                    scale: _,
-                } => FortField::Char {
-                    width: Some(*width),
-                },
-                FortField::Skip => FortField::Skip,
-                FortField::Any => FortField::Any,
-            };
-            fields.push(head_field);
-        }
-        FortFormat::Fixed(fields)
+        utils::value_to_header_fmt(Self::fortran_format())
     }
 
     fn new_both(
