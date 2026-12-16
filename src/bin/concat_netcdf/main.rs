@@ -402,4 +402,50 @@ mod tests {
             "file_creation attribute does not contain the expected pattern"
         );
     }
+
+    #[test]
+    fn test_concat_netcdf_variable_char_dims() {
+        test_utils::init_test_logging(None);
+        let input_dir = test_utils::test_data_dir()
+            .join("inputs")
+            .join("concat-netcdf");
+        let input_files = vec![
+            input_dir.join("xx20260201_20260331.private.qc.nc"),
+            input_dir.join("xx20260402_20260530.private.qc.nc"),
+        ];
+        let output_file = test_utils::test_data_dir()
+            .join("outputs")
+            .join("concat-netcdf")
+            .join("xx20260201_20260530.private.qc.nc");
+        let cli = Cli {
+            out: output_file.clone(),
+            explicit_out_file: true,
+            cmd: InputChoice::Files(FilesCli { files: input_files }),
+            verbosity: Verbosity::new(0, 0),
+        };
+        main_inner(cli).unwrap();
+
+        let expected_file = test_utils::test_data_dir()
+            .join("expected")
+            .join("concat-netcdf")
+            .join("xx20260201_20260530.private.qc.nc");
+        let files_match = nccompare::compare_files(
+            &expected_file,
+            &output_file,
+            nccompare::DetailLevel::Medium,
+            &nccompare::CompElements::default(),
+            false,
+            false,
+            &["history", "file_creation"],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(
+            files_match,
+            "{} differs from {}",
+            output_file.display(),
+            expected_file.display()
+        );
+    }
 }

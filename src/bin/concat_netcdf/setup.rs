@@ -1,4 +1,4 @@
-use std::fmt::Display;
+use std::{borrow::Cow, fmt::Display};
 
 use ncdfcat_lib::{
     attributes::{AttrMergeFirst, AttrMergeLast, AttrMergeStrat},
@@ -6,9 +6,14 @@ use ncdfcat_lib::{
     dimensions::{DimMergeConcat, DimMergeGrow},
     error::ConcatError,
     utils::ItemKey,
+    variables::{DimDescr, VarDimsMergeStrat},
     Concatenator,
 };
 use ndarray::ArrayD;
+
+static CHAR_DIM_REGEX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"a\d+$").expect("character dimension regex must compile")
+});
 
 pub(crate) fn setup_concat() -> Concatenator {
     let mut concatenator = Concatenator::default();
@@ -32,6 +37,12 @@ pub(crate) fn setup_concat() -> Concatenator {
     concatenator
         .dimension_strategies
         .add_any_group_strat("specname", DimMergeGrow::new_boxed());
+
+    // Using the CharVarDimResolver as the default ensures that any variables
+    // with character dimensions like "a20", "a32", etc. are handled automatically.
+    concatenator
+        .variable_dim_strategies
+        .set_default_strategy(CharVarDimResolver::new_boxed());
 
     concatenator
         .variable_attr_strategies
@@ -66,15 +77,17 @@ impl AttrMergeStrat for CFUnitsResolver {
         curr_val: &netcdf::AttributeValue,
         new_val: netcdf::AttributeValue,
     ) -> Result<Option<netcdf::AttributeValue>, ConcatError> {
-        let curr_str = get_attr_as_string(curr_val)?;
-        let new_str = get_attr_as_string(&new_val)?;
+        let curr_str = ggg_rs::nc_utils::convert_attr_to_string(curr_val.to_owned())
+            .map_err(|e| ConcatError::Custom(e.to_string()))?;
+        let new_str = ggg_rs::nc_utils::convert_attr_to_string(new_val.clone())
+            .map_err(|e| ConcatError::Custom(e.to_string()))?;
 
         if curr_str == new_str {
             return Ok(None);
         }
 
-        let curr_norm_str = if curr_str == "" { "1" } else { curr_str };
-        let new_norm_str = if new_str == "" { "1" } else { new_str };
+        let curr_norm_str = if curr_str == "" { "1" } else { &curr_str };
+        let new_norm_str = if new_str == "" { "1" } else { &new_str };
 
         // If the current units matches the new units after normalizing, keep the
         // first units.
@@ -98,19 +111,66 @@ impl AttrMergeStrat for CFUnitsResolver {
     }
 }
 
-fn get_attr_as_string(attr: &netcdf::AttributeValue) -> Result<&str, ConcatError> {
-    match attr {
-        netcdf::AttributeValue::Str(s) => Ok(&s),
-        netcdf::AttributeValue::Strs(items) => {
-            if items.len() == 1 {
-                Ok(&items[0])
-            } else {
-                Err(ConcatError::custom(
-                    "Attribute must be a single string, not an array of multiple",
-                ))
+/// A type that handles variable dimensions that include ones for character arrays,
+/// falling back to strict equality for other variables.
+struct CharVarDimResolver;
+
+impl CharVarDimResolver {
+    fn new_boxed() -> Box<dyn VarDimsMergeStrat> {
+        Box::new(Self)
+    }
+}
+
+impl Display for CharVarDimResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CharVarDimResolver")
+    }
+}
+
+impl VarDimsMergeStrat for CharVarDimResolver {
+    fn resolve_conflict(
+        &self,
+        curr_dims: &[DimDescr],
+        new_dims: &[netcdf::Dimension<'_>],
+    ) -> Result<Option<Vec<DimDescr>>, ConcatError> {
+        let new_info: Vec<DimDescr> = new_dims.iter().map(|d| d.into()).collect();
+
+        // We don't allow the number of dimensions to change.
+        if curr_dims.len() != new_dims.len() {
+            return Err(ConcatError::var_dim_mismatch(
+                "Variable has a different number of dimensions across files.",
+                curr_dims,
+                new_info,
+            ));
+        }
+
+        let mut updated_dims = Cow::Borrowed(curr_dims);
+        for (idim, (old, new)) in curr_dims.iter().zip(new_info.into_iter()).enumerate() {
+            let old_is_char_len = CHAR_DIM_REGEX.is_match(&old.name);
+            let new_is_char_len = CHAR_DIM_REGEX.is_match(&new.name);
+
+            if old_is_char_len != new_is_char_len {
+                return Err(ConcatError::Custom(format!(
+                    "Found a dimension that looks like it change from being a character length to not or vice versa: {} vs. {}",
+                    old.name, new.name
+                )));
+            }
+
+            if old_is_char_len && new_is_char_len {
+                if new.length > old.length {
+                    let dim_ref = updated_dims.to_mut();
+                    log::debug!("Character length dimension at index {idim} updated from {old:?} to {new:?}");
+                    dim_ref[idim] = new;
+                } else {
+                    log::debug!("Found variable with a character length dimension {old:?}, no need to update");
+                }
             }
         }
-        _ => Err(ConcatError::custom("Attribute must be a string")),
+
+        match updated_dims {
+            Cow::Borrowed(_) => Ok(None),
+            Cow::Owned(dims) => Ok(Some(dims)),
+        }
     }
 }
 

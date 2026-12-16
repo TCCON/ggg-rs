@@ -2209,6 +2209,7 @@ dependencies = [
  "ndarray 0.17.2",
  "netcdf",
  "netcdf-sys",
+ "regex",
  "thiserror 1.0.69",
 ]
 
