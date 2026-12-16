@@ -164,7 +164,7 @@ fn make_report_name(
         .parent()
         .ok_or_else(|| CliError::custom("could not get output directory from output file"))?;
 
-    let out_name = out_dir
+    let out_name = output_file
         .file_stem()
         .ok_or_else(|| CliError::custom("Could not get name of output file"))?
         .to_str()
