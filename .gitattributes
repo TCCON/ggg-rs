@@ -1,0 +1,2 @@
+test-data/inputs/concat-netcdf/**/*.nc filter=lfs diff=lfs merge=lfs -text
+test-data/expected/concat-netcdf/**/*.nc filter=lfs diff=lfs merge=lfs -text

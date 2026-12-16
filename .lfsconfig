@@ -1,0 +1,3 @@
+[lfs]
+	url = https://parkfalls.gps.caltech.edu/git-lfs/api/tccon/ggg-rs/
+	fetchexclude = *
