@@ -1,0 +1,8 @@
+#!/bin/sh
+# Rejects commits that add large files not tracked by Git LFS. Install with
+# `cp ci/pre-commit .git/hooks/pre-commit` (see CONTRIBUTING.md). Runs the copy
+# of the check in the working tree, so updates to it take effect without
+# reinstalling. Branches without the script are not checked.
+script="$(git rev-parse --show-toplevel)/ci/check-large-files.sh"
+[ -x "$script" ] || exit 0
+exec "$script" --staged

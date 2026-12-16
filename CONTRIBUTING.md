@@ -34,6 +34,54 @@ The linked post goes into detail, but in short there are 5 types of branches:
 2. Develop on that branch. Add tests for your feature or bugfix wherever possible.
 3. Propose a PR against the `develop` branch and tag the algorith co-chair and/or deputy for a review.
 
+## Development setup
+
+### Git LFS setup
+
+This repo uses a Git LFS store for test data.
+If you need to run the tests, do the following:
+
+Once per machine, configure how Git LFS handles authentication for the server:
+
+```sh
+git config --global \
+    lfs.https://parkfalls.gps.caltech.edu/git-lfs/api/.access \
+    basic
+```
+
+(If you find that a push hangs, confirm that this has been set.)
+
+Then, once per instance of the repo, turn on LFS downloads:
+
+```sh
+git config lfs.fetchexclude ""
+```
+
+Then pull the test data:
+
+```sh
+git lfs pull
+```
+
+Going forward, LFS-tracked files should be pulled as normal.
+If you need to push or pull such files, you may be prompted for your credentials.
+(This prompt may repeat if multiple operations are needed.)
+
+### Large files and Git LFS
+
+Large test data files are stored with Git LFS, not directly in git (see [Git LFS setup](#git-lfs-setup) above).
+Any file over 5 MiB must be tracked by LFS: add a pattern for it to `.gitattributes`, e.g. `git lfs track 'test-data/inputs/<test-name>/*.nc'`, before committing the file.
+A CI check rejects pull requests that add large files outside of LFS.
+
+To catch this before you commit, install the pre-commit hook once in each clone of the repo:
+
+```sh
+cp ci/pre-commit .git/hooks/pre-commit
+```
+
+If you already have a `pre-commit` hook, this replaces it; add a call to `ci/check-large-files.sh --staged` to your existing hook instead.
+If the hook rejects a file, follow the instructions it prints.
+
 ## Guidelines
 
 In no particular order:

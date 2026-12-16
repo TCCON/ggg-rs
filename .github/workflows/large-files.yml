@@ -1,0 +1,32 @@
+# !! All actions used should pin to a specific commit to reduce
+# !! vulnerability to a supply chain attack
+name: Check for large files not in Git LFS
+
+on:
+  push:
+    branches: [ "main", "develop" ]
+  pull_request:
+    branches: [ "main", "develop" ]
+
+jobs:
+  large-files:
+
+    runs-on: ubuntu-latest
+
+    steps:
+      # Pinned to v6.0.2 commit on 26 Mar 2026
+    - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      with:
+        # Full history, so every commit in the PR or push can be checked.
+        # The LFS data is not needed (actions/checkout skips it by default).
+        fetch-depth: 0
+    - name: Check commits for large files
+      env:
+        BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      run: |
+        # A push that creates a branch has an all-zero "before"; check its full history.
+        if [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
+          BASE_SHA=""
+        fi
+        ci/check-large-files.sh "$BASE_SHA" "$HEAD_SHA"

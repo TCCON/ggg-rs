@@ -20,7 +20,7 @@ Advanced documentation for the programs is available [through GitHub pages](http
 ## Installation
 
 This section covers installation from source for normal users.
-If you are a developer, be sure to complete the [additional setup](#-development-setup).
+If you are a developer, be sure to complete the [additional setup](CONTRIBUTING.md#development-setup) in CONTRIBUTING.md.
 
 ### Rust
 
@@ -215,37 +215,3 @@ ld: library not found for -lnetcdf
 
 this means that somehow your netCDF library path is not set correctly.
 If this happens while compiling with `make`, please [open an issue](https://github.com/TCCON/ggg-rs/issues).
-
-## Development setup
-
-
-### Git LFS setup
-
-This repo uses a Git LFS store for test data.
-If you need to run the tests, do the following:
-
-Once per machine, configure how Git LFS handles authentication for the server:
-
-```sh
-git config --global \
-    lfs.https://parkfalls.gps.caltech.edu/git-lfs/api/.access \
-    basic
-```
-
-(If you find that a push hangs, confirm that this has been set.)
-
-Then, once per instance of the repo, turn on LFS downloads:
-
-```sh
-git config lfs.fetchexclude ""
-```
-
-Then pull the test data:
-
-```sh
-git lfs pull
-```
-
-Going forward, LFS-tracked files should be pulled as normal.
-If you need to push or pull such files, you may be prompted for your credentials.
-(This prompt may repeat if multiple operations are needed.)
